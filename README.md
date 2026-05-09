@@ -1,0 +1,180 @@
+# reposight
+
+Offline command-line tool that analyses a Git repository and emits
+objective metrics about its size, comment coverage, language
+composition, and per-function cyclomatic complexity — for the current
+working tree, for any historical commit, and as a per-commit time
+series across the project's git history.
+
+It detects languages with [Pygments](https://pygments.org/), counts
+lines with [pygount](https://pypi.org/project/pygount/), measures
+cyclomatic complexity with [Lizard](https://pypi.org/project/lizard/),
+and walks Git history with the system `git` binary. No network calls
+at runtime.
+
+## Why
+
+Engineering managers and architects often want a quick, objective
+read on a repository: "How big is this codebase, in which languages?
+What's the worst function in there? Is complexity creeping up
+release-over-release?" `reposight` answers those questions from a
+single command, with structured JSON output for tools and a Markdown
+report for humans.
+
+## Install
+
+```bash
+pip install -e .
+```
+
+Pinned runtime dependencies (see `pyproject.toml`):
+
+- `lizard==1.17.10`
+- `pygount==1.6.1`
+- `pytest==8.3.3` (development only)
+
+The system `git` binary must be on `PATH`.
+
+## Usage
+
+All invocations use `python -m metrics <subcommand>`. Three
+subcommands are available: `analyze`, `history`, `report`.
+
+### `analyze` — single snapshot
+
+Analyse the working tree at HEAD, or any historical commit by SHA.
+
+```bash
+python -m metrics analyze /path/to/repo \
+    [--commit <sha>] \
+    [--output <dir>] \
+    [--top <N>] \
+    [--langs <comma-list>] \
+    [--include-docs] \
+    [--max-file-size <bytes>] \
+    [--exclude <glob> ...]
+```
+
+Writes `<output>/snapshot.json`.
+
+### `history` — per-commit time series
+
+Walk Git history and run a snapshot at every commit (chronological
+ascending, most recent `--limit` commits).
+
+```bash
+python -m metrics history /path/to/repo \
+    [--limit <N>] \
+    [--output <dir>] \
+    [--langs <comma-list>] \
+    [--include-docs] \
+    [--max-file-size <bytes>] \
+    [--exclude <glob> ...]
+```
+
+Writes `<output>/history.json`. `--limit` defaults to 50.
+
+### `report` — both, plus a Markdown summary
+
+Run snapshot + history and render a human-readable Markdown report.
+
+```bash
+python -m metrics report /path/to/repo \
+    [--limit <N>] [--output <dir>] [--top <N>] \
+    [--langs <comma-list>] [--include-docs] \
+    [--max-file-size <bytes>] [--exclude <glob> ...]
+```
+
+Writes `<output>/snapshot.json`, `<output>/history.json`, and
+`<output>/report.md`.
+
+## Output
+
+JSON files are UTF-8 with sorted keys and two-space indentation,
+suitable for diffing across runs and consuming from other tools.
+
+A `snapshot.json` contains:
+
+- per-language file count, code/comment/blank/total line counts
+- repository totals
+- complexity stats: function count, average CC, max CC, top-N most
+  complex functions (with name, file, language, CC, NLOC, line)
+- the analysed commit SHA and ISO 8601 timestamp
+
+A `history.json` contains the same metrics (without `top_functions`)
+for each commit in the chosen range, in chronological ascending
+order.
+
+The Markdown `report.md` includes a language breakdown table, comment
+coverage percentage, complexity summary, top complex functions, a
+per-commit trend table, and an evolution summary comparing the first
+and last commits in the analysed window.
+
+## Exclusions
+
+By default `reposight` skips:
+
+- **Directories:** `.git`, `node_modules`, `__pycache__`, `.venv`,
+  `venv`, `dist`, `build`, `target`, `vendor`, plus any
+  dot-prefixed directory.
+- **Filenames:** `*.min.js`, `*.min.css`, `*_pb2.py`, `*.pb.go`,
+  `*.pyc`, `*.so`, `*.o`. Add more with `--exclude`.
+- **Doc/config lexers:** Markdown, Text, JSON, YAML, TOML, INI,
+  HTML, XML, CSS, Sass/SCSS/LESS, reStructuredText. Pass
+  `--include-docs` to count them.
+- **Files larger than `--max-file-size`** (default 20 MiB).
+
+## Development
+
+Run the test suite:
+
+```bash
+PYTHONPATH=. pytest tests/ -v
+```
+
+A minimal `Dockerfile` is included for a reproducible local
+development environment:
+
+```bash
+docker build -t reposight .
+docker run --rm -v "$PWD":/work -w /work reposight python -m metrics analyze .
+```
+
+## How this project was built
+
+`reposight` was built as an exercise in **one-shot prompt
+engineering** — designing a single specification document precise
+enough that an LLM coding agent can produce a complete, working,
+test-passing implementation in one pass, with no iterative
+back-and-forth.
+
+The full repo was generated in three isolated agent sessions:
+
+1. **`docs/PROMPT.md`** was authored by hand. It pins every public
+   function signature, JSON schema field, exclusion rule, and CLI
+   flag, in the style of a technical specification. Every requirement
+   uses MUST/SHALL — no "should", "or", "etc.", or "you can" that
+   would let an agent drift.
+
+2. **The test suite (`tests/`)** was generated by an LLM agent in a
+   fresh session. The agent was given `docs/PROMPT.md` plus
+   `docs/TEST-PROMPT.md`, which spells out fail-clean pytest patterns,
+   black-box assertion rules, and the named test list. The resulting
+   suite asserts on the documented contract only — never on
+   implementation internals.
+
+3. **The implementation (`metrics/`)** was generated by a second LLM
+   agent in another fresh session, given only `docs/PROMPT.md` (and
+   crucially, no access to the tests). The package was produced in a
+   single shot from the prompt and passed the test suite on first
+   run, modulo one trivial test fixture adjustment around how
+   pygount counts trailing blank lines.
+
+The documents in `docs/` are the primary artifact of the exercise:
+`PROMPT.md` is the contract, `TEST-PROMPT.md` is the meta-prompt for
+generating the tests. The Python code is the verifiable proof that
+the prompt is unambiguous enough to round-trip cleanly.
+
+## License
+
+MIT — see `LICENSE`.
